@@ -408,8 +408,16 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           return { action: "skip" as const, existingLog: dbExisting as typeof dbExisting };
         }
         // Reclaim a PENDING row whose claiming worker is gone (stalled job,
-        // database timeout mid-send) instead of skipping forever.
-        if (dbExisting?.status === "PENDING" && !isStalePending(dbExisting.updatedAt)) {
+        // database timeout mid-send) instead of skipping forever. A non-zero
+        // stall counter means this same job is being retried because its
+        // previous worker lost the lock mid-send — BullMQ only runs one attempt
+        // of a job at a time, so the row belongs to that dead attempt and the
+        // retry has to take it over. Without this the retry sees a fresh
+        // PENDING row, skips, and completes without delivering anything.
+        const reclaimPending =
+          isStalePending(dbExisting?.updatedAt ?? new Date(0)) ||
+          (job.stalledCounter ?? 0) > 0;
+        if (dbExisting?.status === "PENDING" && !reclaimPending) {
           return { action: "skip" as const, existingLog: dbExisting as typeof dbExisting };
         }
         const alreadyDmd = dbExisting?.status === "SENT";
@@ -2039,6 +2047,17 @@ export function createDMWorker(): Worker<DmQueueJob> {
       concurrency: 5,
       drainDelay: 10,
       stalledInterval: 120000,
+      // A stalled job here almost always means the worker process went away
+      // under it (redeploy, OOM kill, Redis blip), not that the job is poison.
+      // BullMQ's default limit of 1 turns a single such event into a permanent
+      // failure; reprocessing is safe (the SENT/DEDUP guards and the stalled
+      // PENDING reclaim in processComment), so allow a few recoveries before
+      // giving up on a job that keeps taking its worker down.
+      maxStalledCount: 3,
+      // BullMQ's default 30s lock is renewed every 15s. On a small, CPU-throttled
+      // VM one late renewal is enough to lose the lock mid-send, so give the
+      // renewal more slack than a slow moment needs.
+      lockDuration: 60_000,
       settings: {
         backoffStrategy: (attemptsMade: number) =>
           BACKOFF_DELAYS[Math.min(attemptsMade - 1, BACKOFF_DELAYS.length - 1)],
@@ -2056,6 +2075,12 @@ export function createDMWorker(): Worker<DmQueueJob> {
       err.message
     );
     void recordWorkerFailure(job, err);
+  });
+
+  worker.on("stalled", (jobId) => {
+    console.warn(
+      `[DM Worker] Job ${jobId} lost its lock and was returned to the queue`
+    );
   });
 
   worker.on("error", (err) => {

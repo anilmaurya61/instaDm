@@ -218,6 +218,7 @@ function getProcessor(): (job: {
   data: typeof mockJobData | Record<string, unknown>;
   id: string;
   attemptsMade: number;
+  stalledCounter?: number;
 }) => Promise<void> {
   createDMWorker();
   return (global as Record<string, unknown>).__dmWorkerProcessor as (job: {
@@ -225,6 +226,7 @@ function getProcessor(): (job: {
     data: typeof mockJobData | Record<string, unknown>;
     id: string;
     attemptsMade: number;
+    stalledCounter?: number;
   }) => Promise<void>;
 }
 
@@ -233,6 +235,7 @@ function createMockJob(data = mockJobData) {
     data,
     id: "job_001",
     attemptsMade: 0,
+    stalledCounter: 0,
   };
 }
 
@@ -539,6 +542,29 @@ describe("DM Worker — Full Pipeline", () => {
 
     expect(mockSendPrivateReply).not.toHaveBeenCalled();
     expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
+  it("should reclaim a fresh PENDING row when BullMQ retries a stalled job", async () => {
+    mockPrisma.dmLog.findUnique.mockResolvedValue({
+      id: "existing_log",
+      status: "PENDING",
+      publicReplySentAt: null,
+      updatedAt: new Date(),
+    });
+    const processor = getProcessor();
+
+    // A live attempt still owns the row, so an ordinary duplicate skips.
+    await processor(createMockJob());
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+
+    // The stalled retry is the only attempt left of that job — it must take over.
+    await processor({ ...createMockJob(), stalledCounter: 1 });
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
   });
 
   it("should skip when monthly plan limit is reached", async () => {
