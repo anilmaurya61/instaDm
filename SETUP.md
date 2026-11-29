@@ -450,6 +450,8 @@ The image is public, so `docker login` is not required. Prefer an immutable rele
 
 The image applies pending Prisma migrations (`prisma migrate deploy`) against `DATABASE_URL` every time it starts, before the worker begins processing jobs, so a redeploy is enough to bring the schema up to date. It exits with a non-zero status if a migration fails instead of starting against an out-of-date schema. Set `MIGRATE_ON_START=false` in the worker environment when migrations should be owned by something else, such as a separate release job or several worker replicas starting at once.
 
+> **Migration history is squashed.** `prisma/migrations` contains a single baseline, `20260517120000_b2b_saas_foundation/migration.sql`, which creates the entire current schema. The folder deliberately keeps the name of the original first migration: databases migrated before the squash already have that name recorded in `_prisma_migrations`, so `migrate deploy` treats the baseline as applied and changes nothing, while a fresh database gets its whole schema from that one file. Do not rename or delete it. A local development database created before the squash still holds the old 30-migration history, so `prisma migrate dev` will report the baseline as modified — reset that database once with `npx prisma migrate reset`. Existing deployed databases need no action.
+
 #### 1. Prepare the VM
 
 Use a Linux VM with a reserved public IP and Docker Engine with the Compose plugin installed. On Ubuntu, Docker's [official installation guide](https://docs.docker.com/engine/install/ubuntu/) is the recommended starting point.
