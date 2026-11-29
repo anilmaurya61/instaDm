@@ -1086,6 +1086,37 @@ describe("DM Worker — one private reply per comment", () => {
     );
   });
 
+  it("stops retrying a private reply Meta refused in a non-English locale", async () => {
+    const { PermissionError } = await import("@/lib/meta/client");
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...mockAutomation,
+        trackedLinks: [
+          { slug: "abc123", label: null, destinationUrl: "https://example.com" },
+        ],
+      },
+    ]);
+    mockSendPrivateReplyWithLinkButton.mockRejectedValue(
+      new PermissionError("De opmerking is ongeldig voor een privéantwoord")
+    );
+
+    await expect(getProcessor()(createMockJob())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    });
+
+    // The message is not the English pattern, so the refusal has to be
+    // recognised from its error class: no text retry, no job retry.
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "FAILED",
+          errorMessage: "De opmerking is ongeldig voor een privéantwoord",
+        }),
+      })
+    );
+  });
+
   it("should still fall back to plain text when the button template itself is rejected", async () => {
     mockPrisma.automation.findMany.mockResolvedValue([
       {

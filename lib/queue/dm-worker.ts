@@ -86,12 +86,30 @@ const NON_TEMPLATE_REJECTIONS = [
   /requested user cannot be found/i,
 ];
 
-function isTemplateRejection(error: unknown): boolean {
-  if (error instanceof TokenExpiredError || error instanceof RateLimitError) {
-    return false;
+// Refusals that retrying the same comment cannot fix. Meta translates its
+// error messages ("De opmerking is ongeldig voor een privéantwoord" for the
+// same refusal), so the error classes carry the meaning; the English patterns
+// remain as a fallback for plain Errors and older payloads.
+function isPermanentSendFailure(error: unknown): boolean {
+  if (
+    error instanceof PermissionError ||
+    error instanceof MessagingWindowClosedError
+  ) {
+    return true;
   }
   const message = error instanceof Error ? error.message : "";
-  return !NON_TEMPLATE_REJECTIONS.some((pattern) => pattern.test(message));
+  return NON_TEMPLATE_REJECTIONS.some((pattern) => pattern.test(message));
+}
+
+function isTemplateRejection(error: unknown): boolean {
+  if (
+    error instanceof TokenExpiredError ||
+    error instanceof RateLimitError ||
+    isPermanentSendFailure(error)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 type WorkerTrackedLink = {
@@ -891,6 +909,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           workspaceId: automation.workspaceId,
           errorMessage: formatError(error),
         });
+        throw new UnrecoverableError(formatError(error));
+      }
+      // A comment gets one private reply: once Meta refuses it, every later
+      // attempt is rejected the same way, so the backoff schedule just delays
+      // the failure by an hour and records it three times.
+      if (isPermanentSendFailure(error)) {
         throw new UnrecoverableError(formatError(error));
       }
       throw error;

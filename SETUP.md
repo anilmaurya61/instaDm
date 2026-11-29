@@ -758,6 +758,11 @@ Provider references: [AI SDK providers](https://ai-sdk.dev/providers/ai-sdk-prov
 - **Cause**: Your background worker is not running.
 - **Fix**: Check `https://<your-domain>/api/health` and verify `"worker": { "healthy": true }`. If it is `false`, start the worker using `npm run worker`.
 
+### 3b. Worker logs `IMPORTANT! Eviction policy is volatile-lru`
+
+- **Cause**: Redis is allowed to evict keys under memory pressure. BullMQ keeps its job locks, stalled counters and delayed jobs in Redis with a TTL, so `volatile-lru` can silently delete them mid-job. The worker then logs `Lock lost` / `Missing lock for job …`, and the affected comment is only picked up again by the stalled check or the polling reconciler.
+- **Fix**: set `maxmemory-policy noeviction` on the Redis instance (Railway and Upstash expose this in the service settings or `redis.conf`), then restart the worker. Give Redis enough memory for the queue instead of letting it shed keys.
+
 ### 4. Decryption errors in the worker
 
 - **Cause**: The `ENCRYPTION_KEY` in your web app `.env` file does not match the `ENCRYPTION_KEY` set in your worker process. They must be completely identical.
