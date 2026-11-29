@@ -1,6 +1,11 @@
 import { config as loadEnv } from "dotenv";
 loadEnv();
 
+// lib/db/client sizes the pool from this flag. Deployments that never set it
+// would otherwise open the dashboard's pool here and drain its connections
+// after 5s of idle time, reconnecting on nearly every job.
+process.env.WORKER ??= "true";
+
 import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";

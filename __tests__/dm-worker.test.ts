@@ -84,6 +84,7 @@ const {
 
 vi.mock("@/lib/db/client", () => ({
   prisma: mockPrisma,
+  withDbRetry: (fn: () => Promise<unknown>) => fn(),
 }));
 
 vi.mock("@/lib/meta/client", () => ({

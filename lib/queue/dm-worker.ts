@@ -11,7 +11,7 @@ import {
   type ProcessPostbackJob,
   type ProcessFollowUpJob,
 } from "./client";
-import { prisma } from "@/lib/db/client";
+import { prisma, withDbRetry } from "@/lib/db/client";
 import {
   MetaApiError,
   MessagingWindowClosedError,
@@ -1981,11 +1981,16 @@ async function recordWorkerFailure(
     const instagramAccountId = job?.data.instagramAccountId;
     const commentId =
       job && "commentId" in job.data ? job.data.commentId : null;
+    // This runs after the job already failed, so a dropped record on a database
+    // blip is the only thing these retries cost: the worker does not wait for
+    // them.
     const account = instagramAccountId
-      ? await prisma.instagramAccount.findUnique({
-          where: { instagramId: instagramAccountId },
-          select: { id: true, username: true, workspaceId: true },
-        })
+      ? await withDbRetry(() =>
+          prisma.instagramAccount.findUnique({
+            where: { instagramId: instagramAccountId },
+            select: { id: true, username: true, workspaceId: true },
+          })
+        )
       : null;
 
     // Catch-all for token 190s raised outside a send's own catch (follow-status
@@ -2000,20 +2005,22 @@ async function recordWorkerFailure(
       });
     }
 
-    await prisma.operationalEvent.create({
-      data: {
-        workspaceId: account?.workspaceId ?? null,
-        source: "WORKER",
-        level: "ERROR",
-        message: `DM worker job ${job?.id ?? "unknown"} failed: ${error.message}`,
-        payload: {
-          jobId: job?.id ?? null,
-          attemptsMade: job?.attemptsMade ?? null,
-          instagramAccountId: instagramAccountId ?? null,
-          commentId,
+    await withDbRetry(() =>
+      prisma.operationalEvent.create({
+        data: {
+          workspaceId: account?.workspaceId ?? null,
+          source: "WORKER",
+          level: "ERROR",
+          message: `DM worker job ${job?.id ?? "unknown"} failed: ${error.message}`,
+          payload: {
+            jobId: job?.id ?? null,
+            attemptsMade: job?.attemptsMade ?? null,
+            instagramAccountId: instagramAccountId ?? null,
+            commentId,
+          },
         },
-      },
-    });
+      })
+    );
 
     await recordWorkerAlert({
       level: "error",

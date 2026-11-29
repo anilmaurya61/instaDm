@@ -20,7 +20,15 @@ function createPrismaClient() {
   // shorter Neon wake windows.
   const isWorker = process.env.WORKER === "true" || process.env.ROLE === "worker";
   const poolMax = isWorker ? 2 : 5;
-  const idleTimeoutMillis = 5_000;
+  // Worker jobs arrive in bursts with long gaps between them, so a 5s idle
+  // drain closed the pooled connection after almost every job and the next
+  // comment had to pay a fresh TCP/TLS handshake to the pooler — on a database
+  // that has to wake a compute first, that handshake is what runs into the 30s
+  // connect timeout and logs "Failed to record worker failure: Connection
+  // terminated due to connection timeout". Keeping the connection warm across
+  // the gaps lets the wake-up happen inside a query instead. The web app keeps
+  // the short drain: its requests already arrive back to back.
+  const idleTimeoutMillis = isWorker ? 60_000 : 5_000;
 
   // Neon pooled compute suspends when idle — wake-up can take 5-15s. A 10s
   // connection timeout fires before the compute is ready and surfaces as
@@ -33,6 +41,9 @@ function createPrismaClient() {
       connectionString: databaseUrl,
       connectionTimeoutMillis,
       idleTimeoutMillis,
+      // Detect a connection the network dropped while it sat idle instead of
+      // discovering it on the next job.
+      keepAlive: true,
       // See above: 5 keeps the dashboard's parallel aggregation to ~4 waves
       // while staying well within Neon's connection budget.
       max: poolMax,
