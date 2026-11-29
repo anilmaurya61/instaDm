@@ -2038,6 +2038,12 @@ async function recordWorkerProcessError(error: Error) {
   }
 }
 
+// BullMQ reports a lock that expired mid-job as a generic worker error. It says
+// the Redis connection stalled, not that the comment is unprocessable: the job
+// is reclaimed by the stalled check, and the DmLog guards keep that resend from
+// delivering a second DM.
+const LOCK_LOST_PATTERN = /^(could not renew lock for job |Missing lock for job )/;
+
 export function createDMWorker(): Worker<DmQueueJob> {
   const worker = new Worker<DmQueueJob>(
     "dm-processing",
@@ -2054,10 +2060,16 @@ export function createDMWorker(): Worker<DmQueueJob> {
       // PENDING reclaim in processComment), so allow a few recoveries before
       // giving up on a job that keeps taking its worker down.
       maxStalledCount: 3,
-      // BullMQ's default 30s lock is renewed every 15s. On a small, CPU-throttled
-      // VM one late renewal is enough to lose the lock mid-send, so give the
-      // renewal more slack than a slow moment needs.
-      lockDuration: 60_000,
+      // The lock is what lets a job report its own outcome: once it expires the
+      // worker can no longer complete, fail or delay the job, so BullMQ logs
+      // "could not renew lock" / "Missing lock for job … moveToDelayed" and
+      // leaves the job to stall recovery — its retry attempt is silently lost.
+      // A single late renewal must therefore never cost the lock. BullMQ renews
+      // every `lockRenewTime / 2` by default (half of lockDuration), which gives
+      // only two chances per 60s TTL and none if the Redis connection is
+      // reconnecting; renew every 10s against a 120s TTL instead.
+      lockDuration: 120_000,
+      lockRenewTime: 20_000,
       settings: {
         backoffStrategy: (attemptsMade: number) =>
           BACKOFF_DELAYS[Math.min(attemptsMade - 1, BACKOFF_DELAYS.length - 1)],
@@ -2084,7 +2096,13 @@ export function createDMWorker(): Worker<DmQueueJob> {
   });
 
   worker.on("error", (err) => {
-    console.error("[DM Worker] Worker error:", err.message);
+    if (LOCK_LOST_PATTERN.test(err.message)) {
+      console.warn(
+        `[DM Worker] Lock lost (${err.message}); the stalled check will reclaim the job`
+      );
+    } else {
+      console.error("[DM Worker] Worker error:", err.message);
+    }
     void recordWorkerProcessError(err);
   });
 
