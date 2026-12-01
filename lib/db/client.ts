@@ -11,15 +11,21 @@ function createPrismaClient() {
     throw new Error("DATABASE_URL environment variable is required");
   }
 
-  // Worker has a single serial reconciler + at most 5 concurrent jobs, so it
-  // needs far fewer connections than the web dashboard. Small pools + a fast
-  // idle drain let Neon pooled actually suspend between polls instead of
-  // holding warm connections at 0.02 CU. Trade-off: the dashboard stats
-  // aggregation fires ~16 queries in parallel, so a pool of 5 runs them in
-  // ~4 waves — a few hundred ms slower on cold loads, in exchange for much
+  // Small pools + a fast idle drain let Neon pooled actually suspend between
+  // polls instead of holding warm connections at 0.02 CU. The dashboard pool is
+  // 5 because its stats aggregation fires ~16 queries in parallel, so they run
+  // in ~4 waves — a few hundred ms slower on cold loads, in exchange for much
   // shorter Neon wake windows.
   const isWorker = process.env.WORKER === "true" || process.env.ROLE === "worker";
-  const poolMax = isWorker ? 2 : 5;
+  // The worker runs createDMWorker()'s concurrency (2) handlers plus the
+  // heartbeat and comment reconciler. A pool smaller than the handler count
+  // makes bursty traffic queue inside pg-pool: each waiter blocks for the full
+  // connectionTimeoutMillis (30s) and then fails with the opaque
+  // "timeout exceeded when trying to connect", which is what turned a burst of
+  // inbound DMs into failed jobs. One spare connection covers the timers, and
+  // the 60s idle drain still lets Neon suspend between bursts. Kept tight on
+  // purpose — the worker host has 256MB.
+  const poolMax = isWorker ? 3 : 5;
   // Worker jobs arrive in bursts with long gaps between them, so a 5s idle
   // drain closed the pooled connection after almost every job and the next
   // comment had to pay a fresh TCP/TLS handshake to the pooler — on a database

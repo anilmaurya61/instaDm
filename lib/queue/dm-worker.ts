@@ -2081,7 +2081,14 @@ export function createDMWorker(): Worker<DmQueueJob> {
     processJob,
     {
       connection: getRedisConnection(),
-      concurrency: 5,
+      // Two handlers, not more: the worker runs on a 256MB host. Each handler
+      // holds a Prisma result set plus a Meta response, and pushing past the
+      // heap headroom turns job work into long GC pauses — which delay lock
+      // renewals past lockDuration and hand the whole batch to the stalled
+      // check ("could not renew lock for job …"). Throughput is well above the
+      // per-account DM rate limit at 2; keep the DB pool in lib/db/client.ts
+      // sized to match.
+      concurrency: 2,
       drainDelay: 10,
       stalledInterval: 120000,
       // A stalled job here almost always means the worker process went away

@@ -19,6 +19,20 @@ export function getRedisConnection(): Redis {
   if (!connection) {
     connection = new Redis(process.env.REDIS_URL!, {
       maxRetriesPerRequest: null, // Required by BullMQ
+      // A managed Redis reached through a TCP proxy (Railway's proxy, a
+      // provider that times out idle sockets) can stop forwarding a socket
+      // without closing it. BullMQ only finds out when its next command — a
+      // lock renewal, a job move — hangs until the OS gives up, which is many
+      // times lockDuration, so every in-flight job loses its lock at once and
+      // the stalled check requeues the whole batch. TCP keepalive probes keep
+      // the socket live and make a dead peer error out in seconds.
+      keepAlive: 15_000,
+      // Don't let a dial to an unreachable host hang on the OS default either.
+      connectTimeout: 10_000,
+      // Reconnect forever (BullMQ must always come back), but cap the backoff
+      // at 1s so an outage costs one second instead of being rounded up by a
+      // long OS-level connect timeout on every attempt.
+      retryStrategy: (times) => Math.min(times * 100, 1_000),
     });
   }
   return connection;
