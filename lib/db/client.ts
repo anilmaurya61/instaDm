@@ -78,7 +78,15 @@ export function isTransientDbError(error: unknown): boolean {
     /connection timeout/i.test(message) ||
     /Can't reach database server/i.test(message) ||
     /connect ETIMEDOUT/i.test(message) ||
-    /ConnectionResetError/i.test(message)
+    /ConnectionResetError/i.test(message) ||
+    // Neon's pooler gives up on the handshake when the compute behind it is
+    // waking, and pg hands that back as SQLSTATE 08P01 "Authentication timed
+    // out". It is a cold-start symptom, not a credentials problem: the same
+    // connection string works on the next attempt.
+    /Authentication timed out/i.test(message) ||
+    // A socket the pooler closed while the connection sat idle in our pool.
+    /Connection terminated unexpectedly/i.test(message) ||
+    /ECONNRESET/i.test(message)
   );
 }
 

@@ -57,6 +57,16 @@ const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 // legitimate Meta call, well below a polling sweep interval.
 const STALE_PENDING_MS = 10 * 60 * 1000;
 
+// Prisma's interactive-transaction defaults are 2s to get a connection and 5s
+// for the whole callback — tuned for a database on the same network. The worker
+// talks to a pooled Postgres over the internet from a 256MB host: acquiring a
+// connection can wait behind the other handler, and a claim also takes a
+// pg_advisory_xact_lock that may sit behind a concurrent claim of the same
+// comment. At the defaults that ordinary latency ends as
+// "A query cannot be executed on an expired transaction" after 7s and the job
+// is thrown back to BullMQ for a claim a few more seconds would have finished.
+const CLAIM_TX_OPTIONS = { maxWait: 15_000, timeout: 15_000 };
+
 // Shown on DmLog rows created while the account's token is known to be dead.
 const RECONNECT_REQUIRED_MESSAGE =
   "Instagram access token expired; reconnect the account in Settings";
@@ -517,7 +527,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           });
         }
         return { action: "proceed" as const, existingLog: dbExisting as typeof dbExisting };
-      });
+      }, CLAIM_TX_OPTIONS);
     } catch (error) {
       // Unique violation (P2002) means a concurrent worker won the claim.
       // Treat it as a dedup skip — the winner will send the DM.
@@ -1462,7 +1472,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
             errorMessage: null,
           },
         });
-      });
+      }, CLAIM_TX_OPTIONS);
       if (!canProceed) continue;
     } catch (error) {
       const isUniqueViolation =
@@ -1925,7 +1935,7 @@ async function sendInboxDM(opts: {
           aiLatencyMs,
         },
       });
-    });
+    }, CLAIM_TX_OPTIONS);
   } catch (error) {
     const isUniqueViolation = typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "P2002";
     if (isUniqueViolation) return true;
